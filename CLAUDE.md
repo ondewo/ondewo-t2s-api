@@ -124,6 +124,7 @@ it), `make doc_rendering_fix` reflows; rules and the `&#10;` convention inside `
   `tee`, and **marker files** (`.already_released_marker-`, `.incomplete_marker-`, `.unknown_marker-<client>`,
   written only when `release_all_clients` sets `CLIENT_STATUS_MARKERS=yes`) tell SKIP / INCOMPLETE / UNKNOWN
   apart from FAILED, because make flattens recipe exit codes to 2. Do not regress either.
+- **Bounded parallelism:** `release_all_clients_after_preflight` feeds `CLIENTS` to `xargs -P $(RELEASE_JOBS) -I{} $(MAKE) release_client_job RELEASE_JOB_CLIENT={}` (`RELEASE_JOBS?=2`; `release_all_clients` checks it is a positive integer before the devops-accounts clone, and the release target checks again: `xargs -P 0` would mean unbounded; `RELEASE_JOBS=1` is sequential in `CLIENTS` order). `release_client_job` runs one `release_client` into `release_run_<client>.log`, writes `.client_status-<client>` and prints `START:`/`DONE:` lines; it **always exits 0**, because an exit code of 255 makes xargs stop starting the remaining clients. `scripts/release_client.sh` starts the client make without `MAKEFLAGS` and without every command-line variable, and no `ondewo-t2s-client-*` Makefile uses `RELEASE_JOBS` or `RELEASE_JOB_CLIENT` (checked: none of the 11). `TestBoundedParallelism` in `scripts/test_release_driver.py` measures the maximum concurrency with a stub per client release: 1/2/11 at `RELEASE_JOBS=1/2/11`.
 - Every token-bearing recipe line is `@`-prefixed so make never echoes a secret — `docker run -e <TOKEN>`, `echo $(TOKEN) | gh auth`, `twine … -p${PYPI_PASSWORD}`, and the credential sub-make `make release $(info)` (which expands the token at runtime and is easy to miss).
 
 ## Pre-commit (language-agnostic hook set)
@@ -193,7 +194,7 @@ they are already at their ceiling:
 
 Verify any change to these with `make TEST` (prints the sliced notes, masks the token) and
 `python3 scripts/test_release_driver.py`, which runs the real Makefile and scripts against fake client
-repositories. `make -n release_all_clients` prints only the wrapper line and clones nothing.
+repositories. `make -n release_all_clients` prints only the `RELEASE_JOBS` check and the wrapper line and clones nothing.
 
 ## Proto-compiler: no submodule here, and no pin to bump
 

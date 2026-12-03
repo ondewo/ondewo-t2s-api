@@ -144,7 +144,7 @@ angular js cpp csharp go java php rust) are released from this repository, after
 
 ```bash
 make preflight_all_clients           # read-only: every client's preflight, serially
-make release_all_clients             # preflight_all_clients, then all clients in parallel
+make release_all_clients             # preflight_all_clients, then the clients, at most RELEASE_JOBS (default 2) at a time
 make release_python_client           # one client (likewise release_<language>_client)
 make preflight_python_client         # one client's preflight (likewise preflight_<language>_client)
 make check_proto_compiler_is_latest  # optional: is ONDEWO_PROTO_COMPILER_VERSION the newest compiler tag?
@@ -157,10 +157,12 @@ What `release_all_clients` does:
    `DEVOPS_ACCOUNT_DIR`; every copy and the clone are deleted on every exit path, Ctrl-C included.
 2. Runs `preflight_all_clients`. **A single failing preflight stops the run before any client is
    released.**
-3. Releases the clients in parallel, each into a fresh `release_run_<language>.log` (mode 600), and prints a
+3. Releases the clients, at most `RELEASE_JOBS` at a time (default 2; `make release_all_clients RELEASE_JOBS=1` releases one after the other), each into a fresh `release_run_<language>.log` (mode 600) with a `START:` and a `DONE:` line on the console, and prints a
    summary: `RELEASED`, `SKIP` (already released and verified), `INCOMPLETE` (a half-finished release),
    `UNKNOWN` (GitHub would not say) or `FAILED`. One failing client does not abort the others; the run fails
    unless every client is `RELEASED` or `SKIP`.
+
+Every client release builds docker images and compiles its code, so all eleven at once overload the host. `RELEASE_JOBS` must be a positive integer; anything else stops `release_all_clients` before step 1.
 
 For every client, in preflight and release alike, the driver clones the client, inserts the generated
 release notes into its `RELEASE.md` (`src/RELEASE.md` for nodejs, typescript, angular and js) unless it

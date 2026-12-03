@@ -9,6 +9,7 @@ ondewo-devops-accounts repository, so nothing is cloned from or published to any
 - a client is SKIP only when its tag exists AND its release_verify passes; a release branch without a
   tag, or a tag whose release_verify fails, is FAILED - never SKIP;
 - every client's release_preflight runs before ANY client releases, and one failing preflight stops all;
+- release_all_clients runs at most RELEASE_JOBS client releases at a time (measured with a stub in place of scripts/release_client.sh), a failing client stops none of the others, and an invalid RELEASE_JOBS stops the run before anything is cloned;
 - a LEGACY client (no release_preflight and no release_verify, i.e. every T2S client today) is released
   through its ondewo_release as before and verified by the tag plus the published GitHub release: SKIP when
   both exist, INCOMPLETE when GitHub has no release, UNKNOWN when GitHub does not answer;
@@ -31,7 +32,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 MAKEFILE: str = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
@@ -130,6 +131,19 @@ RELEASE_MD: str = """\
 * a later patch mentioned only to prove the heading match is anchored
 
 *****************
+"""
+
+# The Makefile's CLIENTS, in order.
+CLIENTS: List[str] = re.findall(r"(?m)^CLIENTS := (.+)$", MAKEFILE)[0].split()
+
+# Stands in for scripts/release_client.sh where only the scheduling of release_all_clients is under test.
+# A preflight passes at once; a release writes its start and end time to <name>.times, takes FAKE_RELEASE_SECONDS and exits 255 for a client listed in the control file `fail`.
+FAKE_RELEASE_CLIENT_SCRIPT: str = """\
+#!/bin/sh
+echo "$1" >> "$FAKE_CLIENT_CONTROL_DIR/$2.runs"
+[ "$1" = release ] || exit 0
+perl -MTime::HiRes=time,sleep -e 'printf "%.6f ", time; sleep $ARGV[0]; printf "%.6f\\n", time' "$FAKE_RELEASE_SECONDS" > "$FAKE_CLIENT_CONTROL_DIR/$2.times"
+! grep -qx "$2" "$FAKE_CLIENT_CONTROL_DIR/fail" 2>/dev/null || exit 255
 """
 
 
@@ -661,7 +675,7 @@ class TestPreflightBeforeAnyRelease(DriverFixture):
         self.assertIn("client rust lacks release_preflight", result.stdout)
         self.assertEqual([ref for ref in self.origin_refs("python") if VERSION in ref], [])
 
-    def test_all_preflights_pass_then_all_release_in_parallel_with_one_devops_clone(self) -> None:
+    def test_all_preflights_pass_then_every_client_releases_with_one_devops_clone(self) -> None:
         self.make_client("python", "Python")
         self.make_client("js", "Js", release_md="src/RELEASE.md")
         self.make_client("angular", "Angular", release_md="src/RELEASE.md", contract="legacy")
@@ -676,6 +690,91 @@ class TestPreflightBeforeAnyRelease(DriverFixture):
             log: str = (self.control / f"{name}.log").read_text(encoding="utf-8")
             self.assertLess(log.index("preflight"), log.index("release "))
         self.assert_everything_cleaned_up(result)
+
+
+class TestBoundedParallelism(DriverFixture):
+    """release_all_clients releases at most RELEASE_JOBS clients at a time (FAKE_RELEASE_CLIENT_SCRIPT per client)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        script: Path = self.driver / "scripts" / "release_client.sh"
+        script.write_text(FAKE_RELEASE_CLIENT_SCRIPT, encoding="utf-8")
+        script.chmod(0o755)
+
+    def run_release(self, jobs: str, seconds: float, target: str = "release_all_clients") -> subprocess.CompletedProcess:
+        """
+        Run a release target for every client in the Makefile's CLIENTS.
+
+        Args:
+            jobs (str):
+                The RELEASE_JOBS value.
+            seconds (float):
+                How long each client release takes.
+            target (str):
+                The make target.
+
+        Returns:
+            subprocess.CompletedProcess:
+                The finished make, output in stdout.
+        """
+        self.env["FAKE_RELEASE_SECONDS"] = str(seconds)
+        return self.run_make(target, f"RELEASE_JOBS={jobs}")
+
+    def release_times(self) -> Dict[str, List[float]]:
+        """
+        Return when each client release started and ended, and remove the records.
+
+        Returns:
+            Dict[str, List[float]]:
+                [start, end] per client.
+        """
+        times: Dict[str, List[float]] = {}
+        for path in self.control.glob("*.times"):
+            times[path.name[: -len(".times")]] = [float(value) for value in path.read_text(encoding="utf-8").split()]
+            path.unlink()
+        return times
+
+    def test_at_most_release_jobs_clients_release_at_a_time_and_a_failing_one_stops_none(self) -> None:
+        (self.control / "fail").write_text("nodejs\n", encoding="utf-8")
+        for jobs in (1, 2, len(CLIENTS)):
+            with self.subTest(jobs=jobs):
+                # Long enough that `jobs` releases overlap even on a slow host.
+                result = self.run_release(str(jobs), seconds=0.2 * jobs)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"at most {jobs} at a time", result.stdout)
+                times: Dict[str, List[float]] = self.release_times()
+                self.assertEqual(sorted(times), sorted(CLIENTS), result.stdout)
+                # An end sorts before a start at the same instant.
+                events: List[Tuple[float, int]] = sorted([(start, 1) for start, _ in times.values()] + [(end, -1) for _, end in times.values()])
+                running: int = 0
+                peak: int = 0
+                for _, step in events:
+                    running += step
+                    peak = max(peak, running)
+                self.assertEqual(peak, jobs, result.stdout)
+                if jobs == 1:
+                    self.assertEqual(sorted(CLIENTS, key=lambda name: times[name][0]), CLIENTS)
+                for name in CLIENTS:
+                    self.assertIn(f"  {name} : {'FAILED' if name == 'nodejs' else 'RELEASED'}\n", result.stdout)
+                self.assertEqual(result.stdout.count("START: "), len(CLIENTS))
+                self.assertEqual(result.stdout.count("DONE: "), len(CLIENTS))
+                self.assert_everything_cleaned_up(result)
+
+    def test_an_invalid_release_jobs_stops_the_run_before_anything_is_cloned(self) -> None:
+        for jobs in ("0", "", "x", "-1"):
+            with self.subTest(jobs=jobs):
+                result = self.run_release(jobs, seconds=0)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(f"RELEASE_JOBS must be a positive integer (1, 2, ...), not '{jobs}'", result.stdout)
+                self.assertNotIn("Cloning", result.stdout)
+                self.assertEqual(list(self.control.iterdir()), [], "a preflight or a release ran")
+                self.assertEqual(list(self.tmpdir.iterdir()), [])
+
+    def test_an_invalid_release_jobs_after_the_preflight_releases_nothing(self) -> None:
+        result = self.run_release("0", seconds=0, target="release_all_clients_after_preflight")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("RELEASE_JOBS must be a positive integer (1, 2, ...), not '0'", result.stdout)
+        self.assertEqual({path.read_text(encoding="utf-8") for path in self.control.glob("*.runs")}, {"preflight\n"}, result.stdout)
 
 
 class TestOwnReleaseCredentials(DriverFixture):
