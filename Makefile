@@ -37,7 +37,7 @@ CURRENT_RELEASE_NOTES=`cat RELEASE.md \
 GH_REPO="https://github.com/ondewo/ondewo-t2s-api"
 DEVOPS_ACCOUNT_GIT=ondewo-devops-accounts
 # scripts/with_devops_accounts.sh clones this ONCE per run into `mktemp -d` and removes it on every exit path.
-DEVOPS_ACCOUNT_GIT_URL?=git@bitbucket.org:ondewo/${DEVOPS_ACCOUNT_GIT}.git
+DEVOPS_ACCOUNT_GIT_URL?=git@ssh.bitbucket.org:ondewo/${DEVOPS_ACCOUNT_GIT}.git
 IMAGE_UTILS_NAME=ondewo-t2s-api-utils:${ONDEWO_T2S_API_VERSION}
 .DEFAULT_GOAL := help
 

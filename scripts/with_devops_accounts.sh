@@ -28,7 +28,7 @@ if [ "${1:-}" = "--github-token" ]; then
 fi
 [ "$#" -gt 0 ] || { echo "usage: $0 [--github-token] <command> [args ...]" >&2; exit 2; }
 
-devops_url="${DEVOPS_ACCOUNT_GIT_URL:-git@bitbucket.org:ondewo/ondewo-devops-accounts.git}"
+devops_url="${DEVOPS_ACCOUNT_GIT_URL:-git@ssh.bitbucket.org:ondewo/ondewo-devops-accounts.git}"
 owned_dir=""
 
 remove_owned_clone() {
